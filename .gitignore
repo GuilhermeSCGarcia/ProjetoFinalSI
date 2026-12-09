@@ -4,4 +4,5 @@ __pycache__/
 venv/
 .idea/
 .vscode/
-maps/
+maps/*
+!maps/plot_exploration_maps.py
