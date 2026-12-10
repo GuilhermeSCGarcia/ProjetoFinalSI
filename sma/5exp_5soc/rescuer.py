@@ -93,7 +93,10 @@ class Rescuer(AbstAgent):
             lista_ids = socorristas[num_soc]["ids"]
             resultado = rodar_ag(lista_ids,vitimas,mapa_obst=mapa_obst,peso_obstaculo=1.0,)
             rota = resultado["rota"]
-            rotas[num_soc] = rota
+            rotas[num_soc] = [
+                (int(round(vitimas[v_id]["x_rel"])), int(round(vitimas[v_id]["y_rel"])), int(v_id))
+                for v_id in rota
+            ]
 
             caminho_txt = self.maps_dir / f"cluster_{num_soc}.txt"
             with open(caminho_txt, mode="w",encoding="utf-8") as f:

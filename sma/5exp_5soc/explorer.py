@@ -1,4 +1,4 @@
-"""Agente explorador online com setores radiais, DFS local e contorno por outros setores."""
+"""Agente explorador Online DFS com setores radiais, contorno entre setores e retorno otimizado."""
 import heapq
 import math
 
@@ -6,10 +6,14 @@ from vs.abstract_agent import AbstAgent
 from vs.constants import VS
 from map import Map
 
-# (dx, dy, índice em check_walls_and_lim): cima, cima-dir, dir, baixo-dir, baixo, baixo-esq, esq, cima-esq
+#padrão da busca do DFS
+CARDINAL = [(0, -1, 0), (1, 0, 2), (0, 1, 4), (-1, 0, 6)]
+#para se mover nas diagonais em cantos onde é mais acessível
+DIAGONAL = [(1, -1, 1), (1, 1, 3), (-1, 1, 5), (-1, -1, 7)]
+
+#Todas as direções para checar paredes, fazer o backtrack e retorno a base
 DIRECTIONS = [(0, -1, 0), (1, -1, 1), (1, 0, 2), (1, 1, 3),
               (0, 1, 4), (-1, 1, 5), (-1, 0, 6), (-1, -1, 7)]
-CARDINAL = [(0, -1, 0), (1, 0, 2), (0, 1, 4), (-1, 0, 6)]
 CSV_FIELDS = ["x_rel", "y_rel", "obst", "id", "idade", "fc", "fr", "pas", "spo2", "temp", "pr", "sg", "fx", "queim", "gcs", "avpu", "tri", "sobr"]
 SIGNAL_FIELDS = ["idade", "fc", "fr", "pas", "spo2", "temp", "pr", "sg", "fx", "queim", "gcs", "avpu"]
 
@@ -35,32 +39,15 @@ def balanced_sectors(width, height, base, count, overlap):
 
 
 class ExplorationCoordinator:
-    """Compartilha observações e distribui fronteiras ainda não exploradas.
+    """Compartilha observações, coordena DFS online por setor e permite avançar
+    por outras áreas para contornar paredes ou ajudar setores restantes."""
 
-    Fronteira = célula ainda não visitada, livre segundo uma vizinha visitada.
-
-    Prioridades de escolha:
-      0. fronteira do próprio setor. O agente só sai do setor se a rota
-         mais barata exigir (contorno), pois sair custa `foreign_penalty`
-         (artificial, maior que qualquer rota real dentro da área);
-      1. "ponte": o setor ainda tem células potencialmente alcançáveis mas
-         nenhuma fronteira própria está ao alcance. Explora uma fronteira de
-         outro setor, escolhida por custo real da rota + estimativa octil
-         (1 ortogonal, diag_factor diagonal) até a célula pendente mais perto;
-      2. "ajuda": setor esgotado; assume a fronteira mais barata dos outros.
-
-    O custo da rota é o custo real: dificuldade da célula de destino, vezes 1
-    (ortogonal) ou diag_factor (diagonal). O custo da própria fronteira, ainda
-    desconhecido, não entra. A única parcela artificial é a penalidade, paga
-    uma vez a cada saída do setor próprio.
-    """
-    def __init__(self, sectors, foreign_penalty=1000.0, diag_factor=1.5):
+    def __init__(self, sectors, base=None, cost_line=1.0, cost_diag=1.5):
         self.sectors = sectors
         self.count = len(sectors)
-        self.foreign_penalty = foreign_penalty
-        self.diag_factor = diag_factor
-        self.width = 1 + max(x for s in sectors for x, _ in s)
-        self.height = 1 + max(y for s in sectors for _, y in s)
+        self.base = base
+        self.cost_line = cost_line
+        self.cost_diag = cost_diag
         self.visited = set()
         self.blocked = set()
         self.known_free = {}
@@ -69,10 +56,64 @@ class ExplorationCoordinator:
         self.claims = {}
         self.parked = set()
         self.finished = set()
-        self.unreachable = {}
         self.closing = False
+        self.dist_to_base = {}
+        self.next_to_base = {}
+
+    def _step_factor(self, a, b):
+        return self.cost_diag if (a[0] != b[0] and a[1] != b[1]) else self.cost_line
+
+    def _relax_return_tree(self, seed_cells):
+        """Atualiza incrementalmente o menor custo de retorno à base via Dijkstra reverso."""
+        if self.base is None or self.base not in self.known_free:
+            return
+        if self.base not in self.dist_to_base:
+            self.dist_to_base[self.base] = 0.0
+            self.next_to_base[self.base] = None
+
+        heap = []
+        for u in seed_cells:
+            if u not in self.known_free:
+                continue
+            best_d = self.dist_to_base.get(u, math.inf)
+            best_nxt = self.next_to_base.get(u)
+            actions_u = self.actions.get(u)
+            if actions_u is not None:
+                for dx, dy, idx in DIRECTIONS:
+                    if actions_u[idx] != VS.CLEAR:
+                        continue
+                    v = (u[0] + dx, u[1] + dy)
+                    dv = self.dist_to_base.get(v)
+                    if dv is None:
+                        continue
+                    cand = dv + self._step_factor(u, v) * self.known_free[v]
+                    if cand < best_d - 1e-9:
+                        best_d = cand
+                        best_nxt = v
+            if best_d < self.dist_to_base.get(u, math.inf) - 1e-9:
+                self.dist_to_base[u] = best_d
+                self.next_to_base[u] = best_nxt
+            if u in self.dist_to_base:
+                heapq.heappush(heap, (self.dist_to_base[u], u))
+
+        while heap:
+            du, u = heapq.heappop(heap)
+            if du > self.dist_to_base.get(u, math.inf) + 1e-9:
+                continue
+            diff_u = self.known_free[u]
+            for dx, dy, _ in DIRECTIONS:
+                w = (u[0] + dx, u[1] + dy)
+                if w not in self.known_free or w == self.base:
+                    continue
+                cand = du + self._step_factor(w, u) * diff_u
+                if cand < self.dist_to_base.get(w, math.inf) - 1e-9:
+                    self.dist_to_base[w] = cand
+                    self.next_to_base[w] = u
+                    heapq.heappush(heap, (cand, w))
 
     def observe(self, agent, coord, difficulty, actions):
+        if self.base is None:
+            self.base = coord
         if coord not in self.visited:
             self.visited.add(coord)
             self.coverage[agent] += 1
@@ -80,133 +121,178 @@ class ExplorationCoordinator:
         self.known_free[coord] = difficulty
         self.actions[coord] = list(actions)
         for dx, dy, idx in DIRECTIONS:
+            q = (coord[0] + dx, coord[1] + dy)
             if actions[idx] == VS.WALL:
-                self.blocked.add((coord[0] + dx, coord[1] + dy))
+                self.blocked.add(q)
+        self._relax_return_tree([coord])
 
-    @staticmethod
-    def _path(parent, target):
-        path = []
-        while parent[target] is not None:
-            path.append(target)
-            target = parent[target]
-        return list(reversed(path))
+    def return_cost_from(self, coord):
+        return self.dist_to_base.get(coord, math.inf)
 
-    def _octile(self, a, b):
-        dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
-        return min(dx, dy) * self.diag_factor + abs(dx - dy)
+    def return_step_from(self, coord):
+        return self.next_to_base.get(coord)
 
-    def _potential_region(self):
-        """Células ainda possíveis de alcançar: expande das visitadas sem cruzar paredes."""
-        seen = set(self.visited)
-        stack = list(self.visited)
-        while stack:
-            x, y = stack.pop()
-            for dx, dy, _ in DIRECTIONS:
-                q = (x + dx, y + dy)
-                if (q in seen or q in self.blocked
-                        or not (0 <= q[0] < self.width and 0 <= q[1] < self.height)):
+    def shortest_known_path(self, start, goal):
+        """Menor caminho real sobre células já conhecidas (8 direções)."""
+        if start == goal:
+            return []
+        dist = {start: 0.0}
+        parent = {start: None}
+        heap = [(0.0, start)]
+        while heap:
+            d, cell = heapq.heappop(heap)
+            if d > dist.get(cell, math.inf) + 1e-9:
+                continue
+            if cell == goal:
+                path = []
+                cur = goal
+                while parent[cur] is not None:
+                    path.append(cur)
+                    cur = parent[cur]
+                path.reverse()
+                return path
+            actions = self.actions.get(cell)
+            if actions is None:
+                continue
+            for dx, dy, idx in DIRECTIONS:
+                if actions[idx] != VS.CLEAR:
                     continue
-                seen.add(q)
-                stack.append(q)
-        return seen
+                q = (cell[0] + dx, cell[1] + dy)
+                if q not in self.known_free:
+                    continue
+                nd = d + self._step_factor(cell, q) * self.known_free[q]
+                if nd < dist.get(q, math.inf) - 1e-9:
+                    dist[q] = nd
+                    parent[q] = cell
+                    heapq.heappush(heap, (nd, q))
+        return None
 
-    def _plan(self, agent, position, sector, reserve=True):
-        """Busca de custo uniforme sobre células conhecidas até uma fronteira."""
+    def _dfs_frontier(self, agent, position, sector, reserve=True):
+        """Online DFS dentro do próprio setor; ao travar ou esgotar o setor,
+        avança sobre células conhecidas de outras áreas para alcançar novas fronteiras."""
         own = self.sectors[sector]
-        exclude = self.unreachable.get(agent, ())
+
+        stack = [position]
+        visited_local = {position}
+        while stack:
+            cell = stack.pop()
+            actions = self.actions.get(cell, [VS.UNK] * 8)
+            shift = (agent + cell[0] + 2 * cell[1]) % len(CARDINAL)
+            card_dirs = CARDINAL[shift:] + CARDINAL[:shift]
+            diag_dirs = DIAGONAL[shift:] + DIAGONAL[:shift]
+
+            for dx, dy, idx in card_dirs + diag_dirs:
+                target = (cell[0] + dx, cell[1] + dy)
+                if (actions[idx] != VS.CLEAR or target in self.blocked
+                        or target in self.claims):
+                    continue
+                if target not in self.visited and target in own:
+                    route = [] if cell == position else self.shortest_known_path(position, cell)
+                    if route is None:
+                        continue
+                    if reserve:
+                        self.claims[target] = agent
+                    return {
+                        "target": target,
+                        "parent": cell,
+                        "route": route,
+                        "sector": sector,
+                    }
+
+            known_neighbors = []
+            for dx, dy, idx in card_dirs + diag_dirs:
+                target = (cell[0] + dx, cell[1] + dy)
+                if (actions[idx] == VS.CLEAR and target in own
+                        and target in self.known_free and target not in visited_local):
+                    known_neighbors.append(target)
+
+            for neighbor in reversed(known_neighbors):
+                if neighbor not in visited_local:
+                    visited_local.add(neighbor)
+                    stack.append(neighbor)
+
         dist = {position: 0.0}
         parent = {position: None}
-        settled = set()
         heap = [(0.0, 0, position)]
         tie = 0
-        best_own = None
-        others = []
+        best_local = None
+        best_other = None
 
         while heap:
             d, _, cell = heapq.heappop(heap)
-            if cell in settled:
+            if d > dist.get(cell, math.inf) + 1e-9:
                 continue
-            settled.add(cell)
-            if best_own is not None and d > best_own[0][0]:
+            if best_local is not None and d > best_local[0]:
                 break
             actions = self.actions.get(cell, [VS.UNK] * 8)
-            # Rotação determinística por agente e posição para desempatar direções.
-            shift = (agent + cell[0] + 2 * cell[1]) % len(DIRECTIONS)
-            directions = DIRECTIONS[shift:] + DIRECTIONS[:shift]
-            for order, (dx, dy, idx) in enumerate(directions):
-                q = (cell[0] + dx, cell[1] + dy)
-                if actions[idx] != VS.CLEAR or q in self.blocked:
+            shift = (agent + cell[0] + 2 * cell[1]) % len(CARDINAL)
+            dirs = CARDINAL[shift:] + CARDINAL[:shift] + DIAGONAL[shift:] + DIAGONAL[:shift]
+            for dx, dy, idx in dirs:
+                if actions[idx] != VS.CLEAR:
                     continue
-                if q in self.visited:
-                    if q in settled:
-                        continue
-                    step = self.known_free.get(q, 1.0)
-                    if dx and dy:
-                        step *= self.diag_factor
-                    if cell in own and q not in own:
-                        step += self.foreign_penalty
-                    nd = d + step
-                    if nd < dist.get(q, math.inf):
-                        dist[q] = nd
-                        parent[q] = cell
-                        tie += 1
-                        heapq.heappush(heap, (nd, tie, q))
+                target = (cell[0] + dx, cell[1] + dy)
+                if target in self.blocked:
                     continue
-                if q in self.claims or q in exclude:
+                if target in self.visited:
+                    if target in self.known_free:
+                        nd = d + self._step_factor(cell, target) * self.known_free[target]
+                        if nd < dist.get(target, math.inf) - 1e-9:
+                            dist[target] = nd
+                            parent[target] = cell
+                            tie += 1
+                            heapq.heappush(heap, (nd, tie, target))
                     continue
-                if q in own:
-                    cand = ((d, order), q, cell)
-                    if best_own is None or cand < best_own:
-                        best_own = cand
+                if target in self.claims:
+                    continue
+                if target in own:
+                    if best_local is None or d < best_local[0]:
+                        best_local = (d, target, cell)
                 else:
-                    others.append((q, cell, d, order))
+                    if best_other is None or d < best_other[0]:
+                        best_other = (d, target, cell)
 
-        if best_own is not None:
-            _, target, parent_cell = best_own
-            kind = "own"
-        elif others:
-            region = self._potential_region()
-            pending = [c for c in own if c in region and c not in self.visited]
-            best = None
-            for q, cell, d, order in others:
-                if pending:
-                    h = min(self._octile(q, p) for p in pending)
-                    cand = ((1, d + h, order), q, cell, "bridge")
-                else:
-                    cand = ((2, d, order), q, cell, "steal")
-                if best is None or cand < best:
-                    best = cand
-            _, target, parent_cell, kind = best
-        else:
+        chosen = best_local if best_local is not None else best_other
+        if chosen is None:
             return None
 
+        _, target, parent_cell = chosen
+        route = []
+        cur = parent_cell
+        while parent[cur] is not None:
+            route.append(cur)
+            cur = parent[cur]
+        route.reverse()
+
         if reserve:
-            if kind == "steal":
+            if best_local is None:
                 for area_id, area in enumerate(self.sectors):
                     if area_id != sector:
                         area.discard(target)
                 own.add(target)
             self.claims[target] = agent
-        return {"target": target, "parent": parent_cell,
-                "route": self._path(parent, parent_cell),
-                "sector": sector, "kind": kind}
+
+        return {
+            "target": target,
+            "parent": parent_cell,
+            "route": route,
+            "sector": sector,
+        }
 
     def next_frontier(self, agent, position, cost_line=1.0, sector=None, reserve=True):
-        """Escolhe a próxima fronteira (própria, ponte ou ajuda) para o agente."""
+        """Escolhe a próxima fronteira usando Online DFS local + avanço entre setores."""
         sector = agent if sector is None else sector
-        return self._plan(agent, position, sector, reserve)
+        return self._dfs_frontier(agent, position, sector, reserve)
 
-    def can_close(self, position):
-        """True se nenhum agente ativo ainda enxerga fronteira a explorar."""
-        return all(self._plan(a, position, a, reserve=False) is None
-                   for a in range(self.count) if a not in self.finished)
+    def has_any_frontier(self, position):
+        return any(
+            self.next_frontier(agent, position, sector=agent, reserve=False) is not None
+            for agent in range(self.count)
+            if agent not in self.finished
+        )
 
     def release(self, agent, target):
         if target is not None and self.claims.get(target) == agent:
             del self.claims[target]
-
-    def mark_unreachable(self, agent, target):
-        self.unreachable.setdefault(agent, set()).add(target)
 
     def all_parked(self):
         return len(self.parked | self.finished) == self.count and not self.claims
@@ -222,20 +308,21 @@ class Explorer(AbstAgent):
         self.coordinator = coordinator
         self.base = tuple(env.dic["BASE"])
         self.x, self.y = self.base
-        self.path = [self.base]
         self.visited = {self.base}
         self.map = Map()
         self.victims = {}
         self.returning = False
+        self.finish_at_base = False
         self.waiting_at_base = False
         self.sent = False
         self.task = None
         self.return_history = []
         self.known_difficulty = {self.base: 1.0}
-        self.max_obstacle = 3.0
+        self.max_obstacle = 2.0
         self._read_extra_config(config_file)
-        cost_diag = getattr(self, "COST_DIAG", 1.5 * self.COST_LINE)
-        self.coordinator.diag_factor = cost_diag / self.COST_LINE
+        self.coordinator.base = self.base
+        self.coordinator.cost_line = self.COST_LINE
+        self.coordinator.cost_diag = getattr(self, "COST_DIAG", 1.5 * self.COST_LINE)
         self.map.add(self.base, 1.0, VS.NO_VICTIM, self.check_walls_and_lim())
         self.coordinator.observe(self.sector, self.base, 1.0, self.check_walls_and_lim())
         self.set_state(VS.ACTIVE)
@@ -247,36 +334,27 @@ class Explorer(AbstAgent):
                 if len(fields) == 2 and fields[0] == "MAX_OBSTACLE":
                     self.max_obstacle = float(fields[1])
 
-    def _diff(self, cell):
-        """Dificuldade conhecida da célula; pessimista se ainda desconhecida."""
-        d = self.known_difficulty.get(cell)
-        if d is None:
-            d = self.coordinator.known_free.get(cell, self.max_obstacle)
-        return d
+    def _step_factor(self, a, b):
+        return self.COST_DIAG if (a[0] != b[0] and a[1] != b[1]) else self.COST_LINE
 
-    def _factor(self, a, b):
-        """Custo base do passo: COST_DIAG na diagonal, COST_LINE na ortogonal."""
-        diagonal = a[0] != b[0] and a[1] != b[1]
-        return self.COST_DIAG if diagonal else self.COST_LINE
-
-    def _step_cost(self, a, b):
-        return self._factor(a, b) * self._diff(b)
-
-    def _return_cost(self, start):
-        cost, prev = 0.0, start
+    def _return_cost(self, coord):
+        cost = self.coordinator.return_cost_from(coord)
+        if not math.isinf(cost):
+            return cost
+        total, prev = 0.0, coord
         for cell in reversed(self.return_history):
-            cost += self._step_cost(prev, cell)
+            total += self._step_factor(prev, cell) * self.known_difficulty.get(cell, self.max_obstacle)
             prev = cell
-        return cost
+        return total
 
     def _record_walls(self, actions):
+        w = self.get_env().dic["GRID_WIDTH"]
+        h = self.get_env().dic["GRID_HEIGHT"]
         for dx, dy, index in DIRECTIONS:
             if actions[index] not in (VS.WALL, VS.END):
                 continue
             q = (self.x + dx, self.y + dy)
-            if (0 <= q[0] < self.get_env().dic["GRID_WIDTH"]
-                    and 0 <= q[1] < self.get_env().dic["GRID_HEIGHT"]
-                    and q in self.sectors[self.sector]):
+            if 0 <= q[0] < w and 0 <= q[1] < h:
                 self.map.add(q, VS.OBST_WALL, VS.NO_VICTIM, [VS.UNK] * 8)
 
     def _finish(self):
@@ -288,42 +366,46 @@ class Explorer(AbstAgent):
             self.sent = True
         return False
 
-    def _start_return(self):
-        """Libera a fronteira reservada e inicia a volta pelo caminho conhecido."""
+    def _start_return(self, finish=False):
         if self.task:
             self.coordinator.release(self.sector, self.task["target"])
             self.task = None
+        if finish:
+            self.finish_at_base = True
         self.returning = True
-
-    def _park(self):
-        """Chegou à base: aguarda novas fronteiras (ou o encerramento geral)."""
-        self.returning = False
-        self.waiting_at_base = True
-        self.coordinator.parked.add(self.sector)
-        if self.task:
-            self.coordinator.release(self.sector, self.task.get("target"))
-            self.task = None
 
     def deliberate(self):
         if self.returning:
-            if not self.return_history:
-                self._park()
+            here = (self.x, self.y)
+            if here == self.base:
+                if self.finish_at_base:
+                    return self._finish()
+                self.returning = False
+                self.waiting_at_base = True
+                self.coordinator.parked.add(self.sector)
                 return True
-            parent = self.return_history[-1]
-            result = self.walk(parent[0] - self.x, parent[1] - self.y)
+            nxt = self.coordinator.return_step_from(here)
+            if nxt is None and self.return_history:
+                nxt = self.return_history[-1]
+            if nxt is None:
+                return False
+            result = self.walk(nxt[0] - self.x, nxt[1] - self.y)
             if result == VS.EXECUTED:
-                self.x, self.y = parent
-                self.return_history.pop()
-                if not self.return_history:
-                    self._park()
+                self.x, self.y = nxt
+                if self.return_history and self.return_history[-1] == nxt:
+                    self.return_history.pop()
+                if (self.x, self.y) == self.base:
+                    self.return_history.clear()
+                    if self.finish_at_base:
+                        return self._finish()
+                    self.returning = False
+                    self.waiting_at_base = True
+                    self.coordinator.parked.add(self.sector)
                 return True
             return False
 
         if self.waiting_at_base:
             if self.coordinator.closing:
-                return self._finish()
-            minimal = self.COST_DIAG * (1.0 + self.max_obstacle) + self.COST_READ
-            if self.get_rtime() <= minimal:
                 return self._finish()
             self.task = self.coordinator.next_frontier(
                 self.sector, (self.x, self.y), self.COST_LINE,
@@ -332,7 +414,7 @@ class Explorer(AbstAgent):
                 self.waiting_at_base = False
                 self.coordinator.parked.discard(self.sector)
             elif (self.coordinator.all_parked()
-                  and self.coordinator.can_close(self.base)):
+                  and not self.coordinator.has_any_frontier(self.base)):
                 self.coordinator.closing = True
                 return self._finish()
             else:
@@ -353,7 +435,7 @@ class Explorer(AbstAgent):
                 self.sector, here, self.COST_LINE,
                 sector=self.active_sector)
             if self.task is None:
-                self._start_return()
+                self._start_return(finish=False)
                 return True
 
         target = self.task["target"]
@@ -379,31 +461,24 @@ class Explorer(AbstAgent):
 
     def _move_to(self, target, dx, dy, unexplored):
         current = (self.x, self.y)
+        factor = self._step_factor(current, target)
         destination_difficulty = (self.max_obstacle if unexplored else
                                   self.coordinator.known_free.get(target, self.max_obstacle))
-        factor = self._factor(current, target)
-        # Custo para chegar, voltar ao ponto atual e seguir o caminho de volta à base.
-        needed = (self._return_cost(current) + factor * self._diff(current)
-                  + factor * destination_difficulty)
+        ret_from_target = self.coordinator.return_cost_from(target)
+        if math.isinf(ret_from_target):
+            curr_diff = self.coordinator.known_free.get(current, self.known_difficulty.get(current, self.max_obstacle))
+            ret_from_target = self._return_cost(current) + factor * curr_diff
+        needed = factor * destination_difficulty + ret_from_target + 0.05
         if unexplored:
             needed += self.COST_READ
         if self.get_rtime() <= needed:
-            if self.task:
-                self.coordinator.mark_unreachable(self.sector, self.task["target"])
-            self._start_return()
+            self._start_return(finish=True)
             return False
 
         before = self.get_rtime()
         result = self.walk(dx, dy)
         if result != VS.EXECUTED:
-            if result == getattr(VS, "BUMPED", None):
-                # Obstáculo inesperado: marca como bloqueado e replaneja.
-                self.coordinator.blocked.add(target)
-                if self.task:
-                    self.coordinator.release(self.sector, self.task["target"])
-                    self.task = None
-                return False
-            self._start_return()
+            self._start_return(finish=True)
             return False
         if target in self.return_history:
             self.return_history = self.return_history[:self.return_history.index(target)]
@@ -414,12 +489,15 @@ class Explorer(AbstAgent):
         self.known_difficulty[target] = difficulty
 
         if unexplored:
+            self.active_sector = self.task.get("sector", self.active_sector)
             seq = self.check_for_victim()
             signals = self.read_vital_signals() if seq != VS.NO_VICTIM else None
-            self.map.add(target, difficulty, seq, self.check_walls_and_lim(), signals)
+            actions = self.check_walls_and_lim()
+            self.map.add(target, difficulty, seq, actions, signals)
             if seq != VS.NO_VICTIM:
                 self.victims[seq] = (target, signals)
-        actions = self.check_walls_and_lim()
+        else:
+            actions = self.check_walls_and_lim()
         self.coordinator.observe(self.sector, target, difficulty, actions)
         if not self.map.in_map(target):
             self.map.add(target, difficulty, VS.NO_VICTIM, actions)
