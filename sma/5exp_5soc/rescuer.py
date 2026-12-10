@@ -10,8 +10,6 @@ from vs.abstract_agent import AbstAgent
 from vs.constants import VS
 from map import Map
 from victim_models import predict_victim
-
-## Arquivos necessários para o clustering e o sequenciamento
 from clustering_e_atribuicao import executar_clustering, atribuir_clusters
 from custo_obstaculos import carregar_mapa_obstaculos_sim
 from ag_sequenciador import rodar_ag
@@ -49,22 +47,12 @@ class Rescuer(AbstAgent):
 
         self.map = None
         self.victims = {}
+        self.rota = []                      # não é alterada depois de recebida
+        self.pending_victims = []           # Fila de trabalho (cópia da rota); a vítima socorrida sai dela.        
+        self.standby_victim = None          # Primeira vítima temporariamente ignorada.
+        self.rescue_position = 0            # Índice da vítima selecionada na fila (novo ponteiro da lista pending_victims).
 
-        # Rota recebida do algoritmo genético: lista de (x_rel, y_rel, v_id)
-        # na ordem de socorro. Nunca é alterada depois de recebida.
-        self.rota = []
-
-        # Fila de trabalho (cópia da rota); a vítima socorrida sai dela.
-        self.pending_victims = []
-
-        # Vítima temporariamente ignorada.
-        self.standby_victim = None
-
-        # Índice da vítima selecionada na fila.
-        self.rescue_position = 0
-
-        # Posição atual do socorrista (coordenadas do mapa; começa na base).
-        self.x, self.y = self.base
+        self.x, self.y = self.base          # Posição atual do socorrista (coordenadas do mapa; começa na base).
 
         # Controle do destino e caminho.
         self.current_victim = None
@@ -90,10 +78,6 @@ class Rescuer(AbstAgent):
         self.comparison_printed = False
 
         self.set_state(VS.IDLE)
-
-    # ============================================================
-    # COORDENAÇÃO DOS CINCO SOCORRISTAS (mestre)
-    # ============================================================
 
     def set_rescuers(self, rescuers):
         self.rescuers = list(rescuers)
@@ -142,7 +126,6 @@ class Rescuer(AbstAgent):
                 "sobr": float(sobr) if sobr != -1 else 0.5,
             }
 
-        # Mapa de obstáculos, nas coordenadas da base
         mapa_obst = carregar_mapa_obstaculos_sim(merged_map, base=(bx, by))
 
         # Clustering
@@ -186,20 +169,13 @@ class Rescuer(AbstAgent):
         """Chamado pelo mestre; dispara o socorro deste socorrista."""
         self.go_save_victims(merged_map, victims, rota)
 
-    # ============================================================
-    # RECEBIMENTO DAS VÍTIMAS
-    # ============================================================
-
     def go_save_victims(self, map, victims, rota=None):
 
         print(f"\n*** RESCUER {self.NAME} ***")
-
         self.map = map
         self.victims = victims
-
         bx, by = self.base
 
-        # Sem rota explícita, usa a ordem do dicionário de vítimas.
         if rota is None:
             rota = [(coord[0] - bx, coord[1] - by, seq)
                     for seq, (coord, _) in victims.items()]
@@ -239,27 +215,19 @@ class Rescuer(AbstAgent):
         self.__compute_min_difficulty()
 
         #print("\n--- ORDEM ORIGINAL DAS VÍTIMAS ---")
-
         # for position, (x_rel, y_rel, v_id) in enumerate(self.rota, start=1):
         #     print(
         #         f"{self.NAME} {position}. Vítima {v_id} - "
         #         f"Coordenadas: ({x_rel}, {y_rel})"
         #     )
-
         print(f"{self.NAME} Map received from explorer")
 
         if DRAW_MAP_ON_RECEIVE:
             self.map.draw()
-
         self.set_state(VS.ACTIVE)
-
-    # ============================================================
-    # UTILITÁRIOS
-    # ============================================================
 
     @staticmethod
     def __distance(pos1, pos2):
-
         return math.hypot(
             pos1[0] - pos2[0],
             pos1[1] - pos2[1]
@@ -267,9 +235,7 @@ class Rescuer(AbstAgent):
 
     def __victim_position(self, record):
         """record = (x_rel, y_rel, v_id) -> posição no sistema do mapa."""
-
         x_rel, y_rel, _ = record
-
         return (
             int(round(x_rel)) + self.base[0],
             int(round(y_rel)) + self.base[1]
@@ -297,23 +263,17 @@ class Rescuer(AbstAgent):
             except KeyError:
                 return None
 
-        # Compatibilidade com formato em tupla/lista.
         return tuple(cell)[:3]
 
     def __compute_min_difficulty(self):
 
         difficulties = []
-
         for pos in getattr(self.map, "map_data", {}):
-
             cell = self.__get_cell(pos)
-
             if cell is not None and cell[0] > 0:
                 difficulties.append(cell[0])
 
-        self._astar_min_difficulty = (
-            min(difficulties) if difficulties else 1.0
-        )
+        self._astar_min_difficulty = (min(difficulties) if difficulties else 1.0)
 
     def __transition_is_clear(self, pos, dx, dy):
 
@@ -321,13 +281,12 @@ class Rescuer(AbstAgent):
 
         if cell is None:
             return False
-
+        
         _, _, actions_res = cell
 
         action_index = None
 
         for index, increment in self.AC_INCR.items():
-
             if increment == (dx, dy):
                 action_index = index
                 break
@@ -341,37 +300,23 @@ class Rescuer(AbstAgent):
         if action_index < 0 or action_index >= len(actions_res):
             return False
 
-        next_pos = (
-            pos[0] + dx,
-            pos[1] + dy
-        )
+        next_pos = ( pos[0] + dx, pos[1] + dy )
 
         if not self.map.in_map(next_pos):
             return False
 
         return actions_res[action_index] == VS.CLEAR
 
-    # ============================================================
-    # ALGORITMO A*
-    # ============================================================
 
     def __heuristic(self, pos, goal):
 
-        min_step_scale = min(
-            self.COST_LINE,
-            self.COST_DIAG / math.sqrt(2.0)
-        )
+        min_step_scale = min( self.COST_LINE, self.COST_DIAG / math.sqrt(2.0))
 
-        return (
-            self.__distance(pos, goal)
-            * min_step_scale
-            * self._astar_min_difficulty
-        )
+        return ( self.__distance(pos, goal)* min_step_scale * self._astar_min_difficulty )
 
     def __get_neighbors(self, pos):
 
         neighbors = []
-
         cell = self.__get_cell(pos)
 
         if cell is None:
@@ -383,16 +328,12 @@ class Rescuer(AbstAgent):
 
             if result != VS.CLEAR:
                 continue
-
             if i not in self.AC_INCR:
                 continue
 
             dx, dy = self.AC_INCR[i]
 
-            next_pos = (
-                pos[0] + dx,
-                pos[1] + dy
-            )
+            next_pos = ( pos[0] + dx, pos[1] + dy)
 
             if not self.map.in_map(next_pos):
                 continue
@@ -414,9 +355,7 @@ class Rescuer(AbstAgent):
             if next_pos in self.plan_visited:
                 planning_cost += REVISIT_PENALTY
 
-            neighbors.append(
-                (next_pos, planning_cost, dx, dy)
-            )
+            neighbors.append((next_pos, planning_cost, dx, dy) )
 
         return neighbors
 
@@ -428,10 +367,7 @@ class Rescuer(AbstAgent):
         if start == goal:
             return []
 
-        if (
-            self.__get_cell(start) is None
-            or self.__get_cell(goal) is None
-        ):
+        if ( self.__get_cell(start) is None  or self.__get_cell(goal) is None):
             return None
 
         open_heap = []
@@ -441,15 +377,7 @@ class Rescuer(AbstAgent):
         came_from = {}
         closed = set()
 
-        heapq.heappush(
-            open_heap,
-            (
-                self.__heuristic(start, goal),
-                0.0,
-                counter,
-                start
-            )
-        )
+        heapq.heappush( open_heap, (self.__heuristic(start, goal), 0.0, counter, start ))
 
         while open_heap:
 
@@ -470,7 +398,6 @@ class Rescuer(AbstAgent):
                 node = goal
 
                 while node != start:
-
                     previous = came_from.get(node)
 
                     if previous is None:
@@ -480,50 +407,26 @@ class Rescuer(AbstAgent):
                         node[0] - previous[0],
                         node[1] - previous[1]
                     ))
-
                     node = previous
-
                 path.reverse()
-
                 return path
 
             closed.add(current)
 
-            for neighbor, step_cost, dx, dy in (
-                self.__get_neighbors(current)
-            ):
+            for neighbor, step_cost, dx, dy in ( self.__get_neighbors(current) ):
 
                 if neighbor in closed:
                     continue
 
-                tentative_g = (
-                    g_score[current] + step_cost
-                )
+                tentative_g = ( g_score[current] + step_cost )
 
-                if tentative_g < g_score.get(
-                    neighbor,
-                    float("inf")
-                ):
+                if tentative_g < g_score.get(neighbor, float("inf")):
 
                     came_from[neighbor] = current
                     g_score[neighbor] = tentative_g
-
                     counter += 1
-
-                    f_score = (
-                        tentative_g
-                        + self.__heuristic(neighbor, goal)
-                    )
-
-                    heapq.heappush(
-                        open_heap,
-                        (
-                            f_score,
-                            tentative_g,
-                            counter,
-                            neighbor
-                        )
-                    )
+                    f_score = ( tentative_g  + self.__heuristic(neighbor, goal) )
+                    heapq.heappush(open_heap, ( f_score, tentative_g, counter, neighbor))
 
         return None
 
@@ -533,10 +436,8 @@ class Rescuer(AbstAgent):
         total = 0.0
 
         for dx, dy in path:
-
             x += dx
             y += dy
-
             cell = self.__get_cell((x, y))
 
             if cell is None:
@@ -551,17 +452,11 @@ class Rescuer(AbstAgent):
 
         return total
 
-    # ============================================================
-    # DETECÇÃO DE BARREIRAS
-    # ============================================================
-
     def __bresenham_cells(self, start, goal):
 
         x0, y0 = start
         x1, y1 = goal
-
         cells = []
-
         dx = abs(x1 - x0)
         dy = abs(y1 - y0)
 
@@ -571,7 +466,6 @@ class Rescuer(AbstAgent):
         err = dx - dy
 
         while True:
-
             cells.append((x0, y0))
 
             if x0 == x1 and y0 == y1:
@@ -614,15 +508,9 @@ class Rescuer(AbstAgent):
 
         blocked_edges = set()
 
-        for x in range(
-            cx - ALPHA_BARRIER,
-            cx + ALPHA_BARRIER + 1
-        ):
+        for x in range( cx - ALPHA_BARRIER, cx + ALPHA_BARRIER + 1 ):
 
-            for y in range(
-                cy - ALPHA_BARRIER,
-                cy + ALPHA_BARRIER + 1
-            ):
+            for y in range(  cy - ALPHA_BARRIER, cy + ALPHA_BARRIER + 1 ):
 
                 pos = (x, y)
 
@@ -638,7 +526,7 @@ class Rescuer(AbstAgent):
 
                     if result == VS.CLEAR or i not in self.AC_INCR:
                         continue
-                    
+            
                     dx, dy = self.AC_INCR[i]
 
                     # Ignora diagonais.
@@ -646,10 +534,7 @@ class Rescuer(AbstAgent):
                         continue
 
                     neighbor = (x + dx, y + dy)
-
-                    blocked_edges.add(
-                        tuple(sorted((pos, neighbor)))
-                    )
+                    blocked_edges.add( tuple(sorted((pos, neighbor))))
 
         return len(blocked_edges)
 
@@ -657,37 +542,23 @@ class Rescuer(AbstAgent):
 
         start = (self.x, self.y)
         target = tuple(target)
-
         block = self.__first_blocking_transition(start, target)
 
         if block is None:
-
-            # print(
-            #     f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
-            #     f"no barrier on the direct line."
-            # )
-
+            # print(  f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
+            #     f"no barrier on the direct line." )
             return False
 
         block_pos, (bdx, bdy) = block
-
         extent = self.__blocked_edges_in_window(block_pos)
-
         is_long = extent >= LIMIT_BARRIER
-
-        print(
-            f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
+        print( f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
             # f"barrier detected at map position {block_pos} "
             # f"(direction {(bdx, bdy)}); blocked_edges={extent}; "
             # f"limit={LIMIT_BARRIER} -> "
             # f"{'EXTENSIVE' if is_long else 'short, keeping normal sequence'}"
         )
-
         return is_long
-
-    # ============================================================
-    # GERENCIAMENTO DA FILA
-    # ============================================================
 
     def __find_next_accessible_victim_position(self):
 
@@ -697,22 +568,12 @@ class Rescuer(AbstAgent):
 
             seq = self.pending_victims[i][2]
 
-            target = self.__victim_position(
-                self.pending_victims[i]
-            )
+            target = self.__victim_position( self.pending_victims[i])
 
-            block = self.__first_blocking_transition(
-                (self.x, self.y),
-                target
-            )
+            block = self.__first_blocking_transition( (self.x, self.y), target)
 
             if block is None:
-
-                print(
-                    f"{self.NAME} [DETOUR SEARCH] Victim {seq} "
-                    f"(queue pos {i}) has no barrier -> chosen."
-                )
-
+                print( f"{self.NAME} [DETOUR SEARCH] Victim {seq} " f"(queue pos {i}) has no barrier -> chosen.")
                 return i
 
             # print(
@@ -721,10 +582,7 @@ class Rescuer(AbstAgent):
             #     f"{block[0]} -> skipped."
             # )
 
-        print(
-            f"{self.NAME} [DETOUR SEARCH] "
-            f"No accessible victim found."
-        )
+        print( f"{self.NAME} [DETOUR SEARCH] No accessible victim found." )
 
         return None
 
@@ -737,41 +595,27 @@ class Rescuer(AbstAgent):
         # precisa permanecer temporariamente em standby.
 
         if not self.detour_used:
-
             self.rescue_position = 0
-
             first_seq = self.pending_victims[0][2]
-
-            first_target = self.__victim_position(
-                self.pending_victims[0]
-            )
+            first_target = self.__victim_position(self.pending_victims[0])
 
             if self.__has_extensive_barrier(first_target, first_seq):
 
-                alternative_position = (
-                    self.__find_next_accessible_victim_position()
-                )
+                alternative_position = (self.__find_next_accessible_victim_position())
 
                 if alternative_position is not None:
 
-                    self.standby_victim = (
-                        self.pending_victims[0]
-                    )
-
+                    self.standby_victim = (self.pending_victims[0] )
                     self.detour_used = True
                     self.detour_progress = False
-
                     self.rescue_position = alternative_position
-
                     skipped = [
                         record[2]
                         for record in
                         self.pending_victims[:alternative_position]
                     ]
 
-                    new_seq = self.pending_victims[
-                        alternative_position
-                    ][2]
+                    new_seq = self.pending_victims[ alternative_position  ][2]
 
                     print(
                         f"{self.NAME} [SEQUENCE CHANGED] Detour started: "
@@ -781,17 +625,12 @@ class Rescuer(AbstAgent):
                     )
 
                 #else:
-                    
                     # print(
                     #     f"{self.NAME} [SEQUENCE KEPT] Extensive barrier "
                     #     f"for victim {first_seq}, but no alternative "
-                    #     f"victim; keeping original sequence."
-                    # )
+                    #     f"victim; keeping original sequence.")
 
-        if not (
-            0 <= self.rescue_position
-            < len(self.pending_victims)
-        ):
+        if not ( 0 <= self.rescue_position < len(self.pending_victims) ):
             self.rescue_position = 0
 
         record = self.pending_victims[self.rescue_position]
@@ -802,19 +641,11 @@ class Rescuer(AbstAgent):
 
         self.current_victim = seq
 
-        self.path = self.__a_star(
-            (self.x, self.y),
-            target
-        )
+        self.path = self.__a_star( (self.x, self.y), target )
 
         if self.path is None:
-
-            print(
-                f"{self.NAME} No known path to victim {seq}"
-            )
-
+            print( f"{self.NAME} No known path to victim {seq}" )
             self.current_victim = None
-
             return False
 
         return True
@@ -831,15 +662,11 @@ class Rescuer(AbstAgent):
             return False
 
         if self.standby_victim not in self.pending_victims:
-
             self.standby_victim = None
             self.rescue_position = 0
-
             return True
 
-        standby_position = self.pending_victims.index(
-            self.standby_victim
-        )
+        standby_position = self.pending_victims.index( self.standby_victim  )
 
         standby_seq = self.standby_victim[2]
 
@@ -849,204 +676,124 @@ class Rescuer(AbstAgent):
 
             self.rescue_position = standby_position
 
-            print(
-                f"{self.NAME} [SEQUENCE RESTORED] Detour list "
+            print( f"{self.NAME} [SEQUENCE RESTORED] Detour list "
                 f"exhausted; pointer back to standby victim "
                 f"{standby_seq} (queue pos {standby_position})."
             )
-
             return True
 
         if next_position == standby_position:
             return False
 
-        standby_pos = self.__victim_position(
-            self.standby_victim
-        )
+        standby_pos = self.__victim_position( self.standby_victim)
 
-        next_pos = self.__victim_position(
-            self.pending_victims[next_position]
-        )
+        next_pos = self.__victim_position(self.pending_victims[next_position])
 
         agent_pos = (self.x, self.y)
 
-        distance_standby = self.__distance(
-            agent_pos,
-            standby_pos
-        )
+        distance_standby = self.__distance( agent_pos, standby_pos)
 
-        distance_next = self.__distance(
-            agent_pos,
-            next_pos
-        )
+        distance_next = self.__distance( agent_pos,next_pos)
 
-        threshold = (
-            SKIPPED_VICTIM_DISTANCE_FACTOR
-            * distance_next
-        )
+        threshold = ( SKIPPED_VICTIM_DISTANCE_FACTOR  * distance_next)
 
         if distance_standby > threshold:
             return False
 
-        block = self.__first_blocking_transition(
-            agent_pos,
-            standby_pos
-        )
+        block = self.__first_blocking_transition( agent_pos, standby_pos )
 
         if block is not None:
-
-            print(
-                f"{self.NAME} [STANDBY CHECK] Close enough, but "
+            print( f"{self.NAME} [STANDBY CHECK] Close enough, but "
                 f"barrier toward victim {standby_seq} at map "
-                f"position {block[0]}; staying on detour."
-            )
-
+                f"position {block[0]}; staying on detour." )
             return False
 
-        new_path = self.__a_star(
-            agent_pos,
-            standby_pos
-        )
+        new_path = self.__a_star(agent_pos, standby_pos)
 
         if new_path is None:
-
-            print(
-                f"{self.NAME} [STANDBY CHECK] No known path to "
-                f"standby victim {standby_seq}; staying on detour."
-            )
-
+            print( f"{self.NAME} [STANDBY CHECK] No known path to "
+                f"standby victim {standby_seq}; staying on detour.")
             return False
 
         self.rescue_position = standby_position
 
-        print(
-            f"{self.NAME} [SEQUENCE RESTORED] Returning to original "
+        print( f"{self.NAME} [SEQUENCE RESTORED] Returning to original "
             f"sequence: pointer back to victim {standby_seq} "
             f"(queue pos {standby_position}). "
             f"Remaining queue: "
-            f"{[record[2] for record in self.pending_victims]}"
-        )
+            f"{[record[2] for record in self.pending_victims]}" )
 
         return True
 
     def __remove_rescued_victim(self):
 
         if not self.pending_victims:
-
             self.current_victim = None
             self.path = []
             self.rescue_position = 0
-
             return
 
         rescued_position = self.rescue_position
 
-        if not (
-            0 <= rescued_position
-            < len(self.pending_victims)
-        ):
-
+        if not ( 0 <= rescued_position < len(self.pending_victims)):
             self.current_victim = None
             self.path = []
             self.rescue_position = 0
-
             return
 
-        rescued_record = self.pending_victims[
-            rescued_position
-        ]
+        rescued_record = self.pending_victims[ rescued_position ]
 
         x_rel, y_rel, rescued_seq = rescued_record
 
         # Registra a ordem real de salvamento.
         self.rescued_order.append(rescued_seq)
 
-        was_standby = (
-            self.standby_victim is not None
-            and rescued_record == self.standby_victim
-        )
+        was_standby = ( self.standby_victim is not None  and rescued_record == self.standby_victim )
 
         # Remove somente a vítima efetivamente socorrida.
-        # A ordem relativa das outras vítimas é preservada.
-
         self.pending_victims.pop(rescued_position)
 
-        # print(
-        #     f"{self.NAME} Victim {rescued_seq} rescued at "
-        #     f"({x_rel}, {y_rel}) and removed from queue."
-        # )
+        # print( f"{self.NAME} Victim {rescued_seq} rescued at "
+        #     f"({x_rel}, {y_rel}) and removed from queue.")
 
         if was_standby:
-
             self.standby_victim = None
             self.detour_progress = False
             self.rescue_position = 0
 
-            print(
-                f"{self.NAME} [SEQUENCE RESTORED] Standby victim "
+            print( f"{self.NAME} [SEQUENCE RESTORED] Standby victim "
                 f"{rescued_seq} rescued; continuing original order: "
-                f"{[record[2] for record in self.pending_victims]}"
-            )
+                f"{[record[2] for record in self.pending_victims]}" )
 
         elif self.detour_used:
-
             self.detour_progress = True
-
             # Após pop(), a próxima vítima ocupa o mesmo índice.
-            if self.rescue_position >= len(
-                self.pending_victims
-            ):
+            if self.rescue_position >= len( self.pending_victims ):
                 self.rescue_position = 0
-
         else:
-
             self.rescue_position = 0
 
         self.current_victim = None
         self.path = []
 
-    # ============================================================
-    # CONTROLE DE TEMPO
-    # ============================================================
+    def __has_time_for_victim_and_return( self, target, outbound_path ):
 
-    def __has_time_for_victim_and_return(
-        self,
-        target,
-        outbound_path
-    ):
-
-        return_path = self.__a_star(
-            target,
-            self.base
-        )
+        return_path = self.__a_star( target, self.base )
 
         if return_path is None:
             return False
 
-        outbound_cost = self.__path_cost(
-            (self.x, self.y),
-            outbound_path
-        )
+        outbound_cost = self.__path_cost( (self.x, self.y), outbound_path )
 
-        return_cost = self.__path_cost(
-            target,
-            return_path
-        )
+        return_cost = self.__path_cost( target, return_path )
 
-        required = (
-            outbound_cost
-            + self.COST_FIRST_AID
-            + return_cost
-        )
+        required = ( outbound_cost + self.COST_FIRST_AID + return_cost )
 
         remaining = self.get_rtime()
 
         self.plan_rtime = remaining
 
-        return (
-            remaining > MIN_REMAINING_TIME
-            and required <= remaining
-        )
+        return ( remaining > MIN_REMAINING_TIME and required <= remaining )
 
     def __must_return_for_time(self):
 
@@ -1063,91 +810,44 @@ class Rescuer(AbstAgent):
         if self.current_victim is None:
             return False
 
-        if not (
-            0 <= self.rescue_position
-            < len(self.pending_victims)
-        ):
+        if not ( 0 <= self.rescue_position  < len(self.pending_victims)):
             return True
 
-        target = self.__victim_position(
-            self.pending_victims[self.rescue_position]
-        )
-
-        outbound_cost = self.__path_cost(
-            (self.x, self.y),
-            self.path
-        )
-
-        return_path = self.__a_star(
-            target,
-            self.base
-        )
+        target = self.__victim_position( self.pending_victims[self.rescue_position])
+        outbound_cost = self.__path_cost((self.x, self.y), self.path)
+        return_path = self.__a_star(target, self.base)
 
         if return_path is None:
             return True
 
-        return_cost = self.__path_cost(
-            target,
-            return_path
-        )
-
-        required = (
-            outbound_cost
-            + self.COST_FIRST_AID
-            + return_cost
-        )
-
+        return_cost = self.__path_cost(target, return_path)
+        required = (outbound_cost + self.COST_FIRST_AID + return_cost )
         return required > remaining
 
     def __update_remaining_time(self):
-
         self.plan_rtime = self.get_rtime()
-
         return self.plan_rtime
-
-    # ============================================================
-    # RETORNO À BASE
-    # ============================================================
 
     def __start_return_to_base(self):
 
         self.returning_to_base = True
-
         self.current_victim = None
-
-        self.path = self.__a_star(
-            (self.x, self.y),
-            self.base
-        )
+        self.path = self.__a_star( (self.x, self.y),  self.base )
 
         if self.path is None:
-
-            print(
-                f"{self.NAME} ERROR: "
-                f"No known path back to base."
-            )
-
+            print( f"{self.NAME} ERROR: No known path back to base.")
             return False
 
-        print(
-            f"{self.NAME} Returning to base."
-        )
-
+        print(f"{self.NAME} Returning to base.")
         return True
 
-    # ============================================================
-    # EXECUÇÃO DE UM MOVIMENTO
-    # ============================================================
 
     def __execute_one_step(self):
 
         if not self.path:
             return True
 
-        if (
-            not self.returning_to_base
-            and self.__must_return_for_time()
-        ):
+        if ( not self.returning_to_base and self.__must_return_for_time()):
 
             if not self.__start_return_to_base():
                 return False
@@ -1156,59 +856,32 @@ class Rescuer(AbstAgent):
                 return True
 
         dx, dy = self.path[0]
-
-        next_pos = (
-            self.x + dx,
-            self.y + dy
-        )
-
+        next_pos = ( self.x + dx, self.y + dy)
         walked = self.walk(dx, dy)
 
         if walked == VS.EXECUTED:
-
             next_cell = self.__get_cell(next_pos)
 
             if next_cell is not None:
-
                 difficulty = next_cell[0]
 
                 if dx == 0 or dy == 0:
-                    self.plan_walk_time += (
-                        self.COST_LINE * difficulty
-                    )
+                    self.plan_walk_time += (self.COST_LINE * difficulty )
                 else:
-                    self.plan_walk_time += (
-                        self.COST_DIAG * difficulty
-                    )
+                    self.plan_walk_time += ( self.COST_DIAG * difficulty)
 
             self.x += dx
             self.y += dy
-
             self.path.pop(0)
-
-            self.plan_visited.add(
-                (self.x, self.y)
-            )
-
+            self.plan_visited.add( (self.x, self.y))
             self.__update_remaining_time()
 
             # Chegada à vítima.
-            if (
-                not self.returning_to_base
-                and self.current_victim is not None
-                and not self.path
-            ):
-
+            if ( not self.returning_to_base  and self.current_victim is not None and not self.path ):
                 if self.first_aid():
-
                     self.__remove_rescued_victim()
-
                 else:
-
-                    print(
-                        f"{self.NAME} First aid failed. "
-                        f"Returning to base."
-                    )
+                    print( f"{self.NAME} First aid failed. Returning to base.")
 
                     self.current_victim = None
                     self.path = []
@@ -1217,75 +890,41 @@ class Rescuer(AbstAgent):
                         return False
 
             # Chegada à base.
-            if (
-                self.returning_to_base
-                and (self.x, self.y) == self.base
-            ):
-
+            if ( self.returning_to_base and (self.x, self.y) == self.base ):
                 self.finished = True
-
-                print(
-                    f"{self.NAME} Returned to base. "
-                    f"Rescue finished."
-                )
-
+                print( f"{self.NAME} Returned to base. Rescue finished.")
                 return False
 
             return True
 
         # Falha no movimento.
-        print(
-            f"{self.NAME} Walk failed at "
-            f"({self.x}, {self.y}); replanning."
-        )
+        print( f"{self.NAME} Walk failed at " f"({self.x}, {self.y}); replanning."  )
 
         self.__update_remaining_time()
 
         if self.returning_to_base:
-
-            self.path = self.__a_star(
-                (self.x, self.y),
-                self.base
-            )
+            self.path = self.__a_star((self.x, self.y), self.base)
 
             if self.path is None:
-                print(
-                    f"{self.NAME} Cannot find path to base."
-                )
+                print( f"{self.NAME} Cannot find path to base.")
                 return False
 
             return True
 
         if self.current_victim is not None:
-
-            target = self.__victim_position(
-                self.pending_victims[self.rescue_position]
-            )
-
-            self.path = self.__a_star(
-                (self.x, self.y),
-                target
-            )
+            target = self.__victim_position(self.pending_victims[self.rescue_position])
+            self.path = self.__a_star( (self.x, self.y), target )
 
             if self.path is None:
-
-                print(
-                    f"{self.NAME} No alternative path "
-                    f"to victim {self.current_victim}."
-                )
+                print( f"{self.NAME} No alternative path "  f"to victim {self.current_victim}." )
 
                 if not self.__start_return_to_base():
                     return False
 
         return True
 
-    # ============================================================
-    # COMPARAÇÃO DAS ORDENS
-    # ============================================================
-
     def __print_order_comparison(self):
 
-        # Imprime apenas uma vez por execução.
         if self.comparison_printed:
             return
 
@@ -1337,19 +976,12 @@ class Rescuer(AbstAgent):
         print(f"Não salvas    : {not_rescued}")
 
         if differences == 0:
-            print(
-                "Resultado: a ordem de salvamento seguiu exatamente "
-                "a ordem recebida."
-            )
+            print( "Resultado:a ordem de salvamento seguiu exatamente "
+                "a ordem recebida.")
         else:
-            print(
-                f"Resultado: {differences} posição(ões) divergem da "
-                f"ordem recebida (desvio de rota)."
-            )
+            print( f"Resultado: {differences} posição(ões) divergem da "
+                f"ordem recebida (desvio de rota).")
 
-    # ============================================================
-    # CICLO DE DELIBERAÇÃO
-    # ============================================================
 
     def __deliberate_step(self) -> bool:
 
@@ -1357,156 +989,95 @@ class Rescuer(AbstAgent):
             return False
 
         # Não existem mais vítimas: retornar à base.
-        if (
-            not self.pending_victims
-            and not self.returning_to_base
-        ):
-
+        if ( not self.pending_victims and not self.returning_to_base ):
             if not self.__start_return_to_base():
                 return False
 
-        # --------------------------------------------------------
         # Retorno à base
-        # --------------------------------------------------------
-
         if self.returning_to_base:
-
             if (self.x, self.y) == self.base:
-
                 self.finished = True
-
-                print(
-                    f"{self.NAME} Returned to base."
-                )
-
+                print( f"{self.NAME} Returned to base." )
                 return False
 
             if not self.path:
-
                 if not self.__start_return_to_base():
                     return False
 
             return self.__execute_one_step()
 
-        # --------------------------------------------------------
         # Seleção da próxima vítima
-        # --------------------------------------------------------
-
         if self.current_victim is None:
-
             if not self.pending_victims:
-
                 if not self.__start_return_to_base():
                     return False
-
                 return True
 
             # Sem desvio, sempre começa pela primeira vítima.
             if not self.detour_used:
-
                 self.rescue_position = 0
 
             elif self.detour_progress:
-
                 self.__check_route_change()
 
             # Verifica se ainda existe tempo.
-            if (
-                self.__update_remaining_time()
-                <= MIN_REMAINING_TIME
-            ):
-
+            if ( self.__update_remaining_time() <= MIN_REMAINING_TIME ):
                 if not self.__start_return_to_base():
                     return False
-
                 return True
 
             # Seleciona a vítima seguindo a fila.
             if not self.__select_victim():
 
-                print(
-                    f"{self.NAME} Unable to plan next victim."
-                )
+                print( f"{self.NAME} Unable to plan next victim." )
 
                 if not self.__start_return_to_base():
                     return False
-
                 return True
 
-            target = self.__victim_position(
-                self.pending_victims[self.rescue_position]
-            )
+            target = self.__victim_position( self.pending_victims[self.rescue_position])
 
             # Verifica o tempo para resgate e retorno.
-            if not self.__has_time_for_victim_and_return(
-                target,
-                self.path
-            ):
+            if not self.__has_time_for_victim_and_return( target,self.path):
 
-                print(
-                    f"{self.NAME} Insufficient time for "
+                print( f"{self.NAME} Insufficient time for "
                     f"victim {self.current_victim}. "
-                    f"Returning to base."
-                )
-
+                    f"Returning to base.")
                 if not self.__start_return_to_base():
                     return False
-
                 return True
 
             # Vítima já está na posição atual.
             if not self.path:
 
                 if self.first_aid():
-
                     self.__remove_rescued_victim()
 
                 else:
-
-                    print(
-                        f"{self.NAME} First aid failed. "
-                        f"Returning to base."
-                    )
-
+                    print( f"{self.NAME} First aid failed. Returning to base.")
                     self.current_victim = None
                     self.path = []
-
                     if not self.__start_return_to_base():
                         return False
 
                 return True
 
-        # --------------------------------------------------------
         # Verificação de tempo antes do movimento
-        # --------------------------------------------------------
-
         if self.__must_return_for_time():
-
             if not self.__start_return_to_base():
                 return False
-
             return True
 
-        # --------------------------------------------------------
         # Caminhada até a vítima
-        # --------------------------------------------------------
-
         if not self.path:
-
             if self.current_victim is not None:
-
                 if self.first_aid():
-
                     self.__remove_rescued_victim()
-
                 else:
-
                     self.current_victim = None
                     self.path = []
-
                     if not self.__start_return_to_base():
                         return False
-
             return True
 
         return self.__execute_one_step()
