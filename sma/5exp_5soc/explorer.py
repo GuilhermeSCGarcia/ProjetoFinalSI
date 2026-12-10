@@ -211,6 +211,29 @@ class ExplorationCoordinator:
     def all_parked(self):
         return len(self.parked | self.finished) == self.count and not self.claims
 
+    def set_rescuers(self, rescuers, base):
+        self.rescuers = rescuers
+        self.base = base
+        self.submitted = {}          # sector -> (map, victims)
+        self.merged_map = None
+
+    def submit(self, sector, map_obj, victims):
+        self.submitted[sector] = (map_obj, victims)
+        if len(self.submitted) == self.count:
+            self._dispatch()
+    def _merge(self):
+        merged, victims = Map(), {}
+        bx, by = self.base
+        for map_obj, vics in self.submitted.values():
+            for (x, y) in map_obj.map_data:
+                rel = (x - bx, y - by)
+                if merged.in_map(rel):
+                    continue
+                difficulty, seq, actions = map_obj.get((x, y))
+                merged.add(rel, difficulty, seq, actions)
+            for seq, ((x, y), signals) in vics.items():
+                victims[seq] = ((x - bx, y - by), signals)
+        return merged, victims
 
 class Explorer(AbstAgent):
     def __init__(self, env, config_file, master, sector, sectors, coordinator):
@@ -285,6 +308,7 @@ class Explorer(AbstAgent):
             self.coordinator.parked.discard(self.sector)
             self.coordinator.finished.add(self.sector)
             self.master.merge_maps(self.NAME, self.map, self.victims)
+            # self.coordinator.submit(self.sector, self.map, self.victims)
             self.sent = True
         return False
 
