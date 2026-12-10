@@ -21,9 +21,9 @@ from ag_sequenciador import rodar_ag
 # ============================================================
 
 ALPHA_BARRIER = 6
-LIMIT_BARRIER = 20
+LIMIT_BARRIER = 25
 
-SKIPPED_VICTIM_DISTANCE_FACTOR = 1.4
+SKIPPED_VICTIM_DISTANCE_FACTOR = 1.2
 
 MIN_REMAINING_TIME = 80.0
 
@@ -165,20 +165,20 @@ class Rescuer(AbstAgent):
                 for x_rel, y_rel, v_id in rotas[num_soc]:
                     f.write(f"{v_id}\n")
 
-            print(
-                f"[DEBUG] SOC_{num_soc}: resultado['rota'] -> "
-                f"tipo={type(rota).__name__}, tamanho={len(rota)}, "
-                f"primeiros={list(rota)[:3]!r}"
-            )
+            # print(
+            #     f"[DEBUG] SOC_{num_soc}: resultado['rota'] -> "
+            #     f"tipo={type(rota).__name__}, tamanho={len(rota)}, "
+            #     f"primeiros={list(rota)[:3]!r}"
+            # )
             # print(  #acho que vale a pena colocar em um loop
             #     f"[DEBUG] SOC_{num_soc}: rotas[num_soc] -> "
             #     f"primeiros={rotas[num_soc][:3]!r}"
             # )
-            print(
-                f"SOC_{num_soc} | vitimas={len(rota):3d} | "
-                f"dist={resultado['distancia']:6.2f} | "
-                f"bloq={resultado['trechos_bloqueados']:2d}"
-            )
+            # print(
+            #     f"SOC_{num_soc} | vitimas={len(rota):3d} | "
+            #     f"dist={resultado['distancia']:6.2f} | "
+            #     f"bloq={resultado['trechos_bloqueados']:2d}"
+            # )
 
         return rotas
 
@@ -238,13 +238,13 @@ class Rescuer(AbstAgent):
 
         self.__compute_min_difficulty()
 
-        print("\n--- ORDEM ORIGINAL DAS VÍTIMAS ---")
+        #print("\n--- ORDEM ORIGINAL DAS VÍTIMAS ---")
 
-        for position, (x_rel, y_rel, v_id) in enumerate(self.rota, start=1):
-            print(
-                f"{self.NAME} {position}. Vítima {v_id} - "
-                f"Coordenadas: ({x_rel}, {y_rel})"
-            )
+        # for position, (x_rel, y_rel, v_id) in enumerate(self.rota, start=1):
+        #     print(
+        #         f"{self.NAME} {position}. Vítima {v_id} - "
+        #         f"Coordenadas: ({x_rel}, {y_rel})"
+        #     )
 
         print(f"{self.NAME} Map received from explorer")
 
@@ -662,10 +662,10 @@ class Rescuer(AbstAgent):
 
         if block is None:
 
-            print(
-                f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
-                f"no barrier on the direct line."
-            )
+            # print(
+            #     f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
+            #     f"no barrier on the direct line."
+            # )
 
             return False
 
@@ -677,10 +677,10 @@ class Rescuer(AbstAgent):
 
         print(
             f"{self.NAME} [BARRIER] Victim {seq} at {target}: "
-            f"barrier detected at map position {block_pos} "
-            f"(direction {(bdx, bdy)}); blocked_edges={extent}; "
-            f"limit={LIMIT_BARRIER} -> "
-            f"{'EXTENSIVE' if is_long else 'short, keeping normal sequence'}"
+            # f"barrier detected at map position {block_pos} "
+            # f"(direction {(bdx, bdy)}); blocked_edges={extent}; "
+            # f"limit={LIMIT_BARRIER} -> "
+            # f"{'EXTENSIVE' if is_long else 'short, keeping normal sequence'}"
         )
 
         return is_long
@@ -715,11 +715,11 @@ class Rescuer(AbstAgent):
 
                 return i
 
-            print(
-                f"{self.NAME} [DETOUR SEARCH] Victim {seq} "
-                f"(queue pos {i}) blocked at map position "
-                f"{block[0]} -> skipped."
-            )
+            # print(
+            #     f"{self.NAME} [DETOUR SEARCH] Victim {seq} "
+            #     f"(queue pos {i}) blocked at map position "
+            #     f"{block[0]} -> skipped."
+            # )
 
         print(
             f"{self.NAME} [DETOUR SEARCH] "
@@ -780,13 +780,13 @@ class Rescuer(AbstAgent):
                         f"{alternative_position} (victim {new_seq})."
                     )
 
-                else:
-
-                    print(
-                        f"{self.NAME} [SEQUENCE KEPT] Extensive barrier "
-                        f"for victim {first_seq}, but no alternative "
-                        f"victim; keeping original sequence."
-                    )
+                #else:
+                    
+                    # print(
+                    #     f"{self.NAME} [SEQUENCE KEPT] Extensive barrier "
+                    #     f"for victim {first_seq}, but no alternative "
+                    #     f"victim; keeping original sequence."
+                    # )
 
         if not (
             0 <= self.rescue_position
@@ -971,10 +971,10 @@ class Rescuer(AbstAgent):
 
         self.pending_victims.pop(rescued_position)
 
-        print(
-            f"{self.NAME} Victim {rescued_seq} rescued at "
-            f"({x_rel}, {y_rel}) and removed from queue."
-        )
+        # print(
+        #     f"{self.NAME} Victim {rescued_seq} rescued at "
+        #     f"({x_rel}, {y_rel}) and removed from queue."
+        # )
 
         if was_standby:
 
@@ -1299,9 +1299,9 @@ class Rescuer(AbstAgent):
             for index, seq in enumerate(original)
         }
 
-        print(f"\n--- {self.NAME} COMPARAÇÃO: ORDEM RECEBIDA x ORDEM DE SALVAMENTO ---")
-        print(f"Ordem recebida: {original}")
-        print(f"Ordem salva   : {rescued}")
+        # print(f"\n--- {self.NAME} COMPARAÇÃO: ORDEM RECEBIDA x ORDEM DE SALVAMENTO ---")
+        # print(f"Ordem recebida: {original}")
+        # print(f"Ordem salva   : {rescued}")
 
         if not rescued:
             print("Nenhuma vítima foi salva.")
