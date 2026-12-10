@@ -7,3 +7,4 @@ venv/
 maps/*
 !maps/plot_exploration_maps.py
 meu_ambiente/
+venv11/

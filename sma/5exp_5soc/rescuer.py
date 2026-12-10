@@ -21,7 +21,7 @@ from ag_sequenciador import rodar_ag
 # ============================================================
 
 ALPHA_BARRIER = 6
-LIMIT_BARRIER = 8
+LIMIT_BARRIER = 20
 
 SKIPPED_VICTIM_DISTANCE_FACTOR = 1.4
 
@@ -162,9 +162,18 @@ class Rescuer(AbstAgent):
 
             caminho_txt = self.maps_dir / f"cluster_{num_soc}.txt"
             with open(caminho_txt, mode="w", encoding="utf-8") as f:
-                for x_rel, y_rel, v_id in rota:
+                for x_rel, y_rel, v_id in rotas[num_soc]:
                     f.write(f"{v_id}\n")
 
+            print(
+                f"[DEBUG] SOC_{num_soc}: resultado['rota'] -> "
+                f"tipo={type(rota).__name__}, tamanho={len(rota)}, "
+                f"primeiros={list(rota)[:3]!r}"
+            )
+            # print(  #acho que vale a pena colocar em um loop
+            #     f"[DEBUG] SOC_{num_soc}: rotas[num_soc] -> "
+            #     f"primeiros={rotas[num_soc][:3]!r}"
+            # )
             print(
                 f"SOC_{num_soc} | vitimas={len(rota):3d} | "
                 f"dist={resultado['distancia']:6.2f} | "
@@ -198,6 +207,11 @@ class Rescuer(AbstAgent):
         # Preserva a ordem recebida do algoritmo genético.
         self.rota = [tuple(r) for r in rota]
         self.pending_victims = list(self.rota)
+
+        print(
+            f"[DEBUG] {self.NAME}: self.rota -> tipo={type(self.rota).__name__}, "
+            f"tamanho={len(self.rota)}, primeiros={self.rota[:3]!r}"
+        )
 
         # Guarda a ordem recebida para comparar no final.
         self.original_order = [v_id for _, _, v_id in self.rota]
@@ -262,19 +276,31 @@ class Rescuer(AbstAgent):
         )
 
     def __get_cell(self, pos):
+        """Devolve sempre (dificuldade, id_vitima, acoes) ou None."""
 
         if self.map is None or not self.map.in_map(pos):
             return None
 
         try:
-            return self.map.get(pos)
+            cell = self.map.get(pos)
 
         except (KeyError, IndexError, TypeError):
             return None
 
+        if cell is None:
+            return None
+
+        # O Map atual guarda cada célula como dict.
+        if isinstance(cell, dict):
+            try:
+                return (cell["obst"], cell["id"], cell["actions"])
+            except KeyError:
+                return None
+
+        # Compatibilidade com formato em tupla/lista.
+        return tuple(cell)[:3]
+
     def __compute_min_difficulty(self):
-        """Menor dificuldade do mapa, calculada uma vez por mapa recebido
-        (usada pela heurística do A*)."""
 
         difficulties = []
 
@@ -604,14 +630,15 @@ class Rescuer(AbstAgent):
 
                 if cell is None:
                     continue
-
+                if cell[0] >= VS.OBST_WALL:
+                    continue
                 _, _, actions_res = cell
 
                 for i, result in enumerate(actions_res):
 
                     if result == VS.CLEAR or i not in self.AC_INCR:
                         continue
-
+                    
                     dx, dy = self.AC_INCR[i]
 
                     # Ignora diagonais.
