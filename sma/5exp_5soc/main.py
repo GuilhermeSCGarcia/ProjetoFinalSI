@@ -25,10 +25,7 @@ def read_param(lines, key, default=None, cast=float):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", choices=["relaxada", "restrita"], default="relaxada")
-    parser.add_argument("--foreign-penalty", type=float, default=None,
-                        help="custo artificial (> 100) cobrado a cada saída do setor próprio")
-    args = parser.parse_args()
-    profile = args.profile
+    profile = parser.parse_args().profile
     env_dir = ROOT / "datasets" / "env" / "75x75_410v"
     victims_dir = ROOT / "datasets" / "vict" / "410v"
     config_dir = Path(__file__).resolve().parent / "config_ag_5" / profile
@@ -44,20 +41,15 @@ def main():
 
     cfg = (config_dir / "explorer_1.txt").read_text(encoding="utf-8").splitlines()
     overlap = read_param(cfg, "OVERLAP")
-    # Penalidade opcional (arquivo de config ou linha de comando). Deve ser
-    # maior que o custo de uma célula intransponível (100).
-    foreign_penalty = (args.foreign_penalty if args.foreign_penalty is not None
-                       else read_param(cfg, "FOREIGN_PENALTY", 1000.0))
-
+    base = tuple(env.dic["BASE"])
     sectors = balanced_sectors(env.dic["GRID_WIDTH"], env.dic["GRID_HEIGHT"],
-                               tuple(env.dic["BASE"]), len(names), overlap)
-    coordinator = ExplorationCoordinator(sectors, foreign_penalty)
+                               base, len(names), overlap)
+    coordinator = ExplorationCoordinator(sectors, base=base)
     explorers = []
     for i, name in enumerate(names, 1):
         explorers.append(Explorer(env, str(config_dir / f"explorer_{i}.txt"),
                                   master, i - 1, sectors, coordinator))
     env.run()
-    print(f"Células visitadas: {len(coordinator.visited)} | por explorador: {coordinator.coverage}")
     if master.map is not None:
         plot_maps_from_objects(
             [explorer.map for explorer in explorers] + [master.map],
